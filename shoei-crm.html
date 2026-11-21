@@ -854,10 +854,58 @@ function daysSince(dateStr){
 function weekStart(){
   const d=new Date(); d.setHours(0,0,0,0);
   d.setDate(d.getDate()-((d.getDay()+6)%7));
-  return d.toISOString().slice(0,10);
+  return localYMD(d);
+}
+// toISOString()はUTCなので日本時間だと1日前にずれる。日付はローカルで組み立てる。
+function localYMD(d){
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 
-let untouchedOnly=false;
+/* ============================================================
+   追客ステータス（2026-11-20 なりさんと決定）
+   - 追客中      : フェーズが FOLLOW_PHASES のどれか（販売中・契約済以降は外す）
+   - 未対応      : 追客中で、アクション（APPROACH_TYPES）のログが0件。反響当日を過ぎたら「遅い」
+   - 未接触      : アクションはあるが、接触（TOUCH_TYPES）が0件。手段を変えるサイン。
+                   反響から NO_CONTACT_REVIEW_DAYS 日を超えたら「ランク見直し候補」（自動では変えない）
+   - 今週ノーアクション : ランクA〜Cの追客中で、今週（月曜〜）アクションが1件もない
+     ※不通・メールも「アクション」に数える。趣旨は「客として認識して追っているか」。
+   ============================================================ */
+const FOLLOW_PHASES=['問合せ','連絡済','案内','物件待ち','来社','申込'];
+const WEEKLY_RANKS=['A','B','C'];
+const NO_CONTACT_REVIEW_DAYS=14;
+
+function isFollowing(c){return (c.cases||[]).some(x=>FOLLOW_PHASES.includes(x.phase));}
+// 反響日（YYYY-MM-DD）。顧客の反響日時→案件の反響日の早い方→不明ならnull
+function hankyoYMD(c){
+  if(c.mediaDatetime){const d=new Date(c.mediaDatetime); if(!isNaN(d)) return localYMD(d);}
+  const ds=(c.cases||[]).map(x=>x.mediaDate).filter(Boolean).sort();
+  return ds[0]||null;
+}
+// 追客中の顧客の状態。追客中でなければ null。
+function followStatus(c){
+  if(!isFollowing(c)) return null;
+  const acts=(c.logs||[]).filter(l=>l.date&&APPROACH_TYPES.includes(l.type));
+  const hd=hankyoYMD(c);
+  if(!acts.length){
+    const days=daysSince(hd);
+    return {kind:'mitaiou',days,late:days===null||days>=1};
+  }
+  const touched=lastLogDate(c,TOUCH_TYPES);
+  if(!touched){
+    const firstAct=acts.map(l=>l.date).sort()[0];
+    const days=daysSince(hd||firstAct);
+    return {kind:'misesshoku',tries:acts.length,days,review:days!==null&&days>=NO_CONTACT_REVIEW_DAYS};
+  }
+  return {kind:'touched',days:daysSince(touched)};
+}
+function isWeeklyNoAction(c,ws){
+  if(!WEEKLY_RANKS.includes(c.rank)||!isFollowing(c)) return false;
+  const t=lastLogDate(c,APPROACH_TYPES);
+  return !t||t<ws;
+}
+
+// サイドバーの「クリックで絞り込み」。null / 'noaction' / 'mitaiou' / 'review'
+let focusMode=null;
 let dupOnly=false;
 
 /* ---- 横断検索 ----------------------------------------------------------
@@ -936,11 +984,9 @@ function getFilteredCustomers(){
   const dFromT=dFrom?new Date(dFrom+'T00:00:00').getTime():null;
   const dToT=dTo?new Date(dTo+'T23:59:59').getTime():null;
   const f=customers.filter(c=>{
-    if(untouchedOnly){
-      if(c.rank!=='S'&&c.rank!=='A') return false;
-      const t=lastLogDate(c,TOUCH_TYPES);
-      if(t&&t>=ws0) return false;
-    }
+    if(focusMode==='noaction'&&!isWeeklyNoAction(c,ws0)) return false;
+    if(focusMode==='mitaiou'){const st=followStatus(c); if(!st||st.kind!=='mitaiou'||!st.late) return false;}
+    if(focusMode==='review'){const st=followStatus(c); if(!st||st.kind!=='misesshoku'||!st.review) return false;}
     if(dupOnly&&!c.dupFlag) return false;
     if(visibleStaff&&!visibleStaff.has(normName(c.staff))) return false;
     if(fs&&normName(c.staff)!==normName(fs)) return false;
@@ -1020,8 +1066,13 @@ function renderList(){
   updateFilterBadge();
   document.getElementById('list-count').textContent=f.length+'件';
   document.getElementById('customer-list').innerHTML=f.map(c=>{
+    const st=followStatus(c);
     const d=daysSince(lastLogDate(c,TOUCH_TYPES));
-    const pill=d===null?'<span class="touch-pill never">未接触</span>'
+    const pill=st&&st.kind==='mitaiou'
+        ? `<span class="touch-pill ${st.late?'stale':'never'}">未対応${st.days==null?'':st.days===0?' 当日':' '+st.days+'日'}</span>`
+      :st&&st.kind==='misesshoku'
+        ? `<span class="touch-pill ${st.review?'stale':'never'}">未接触 ${st.tries}回${st.days!=null?'・'+st.days+'日':''}${st.review?'・ランク見直し':''}</span>`
+      :d===null?''
       :d<=7?`<span class="touch-pill fresh">${d}日</span>`
       :d<=30?`<span class="touch-pill mid">${d}日</span>`
       :`<span class="touch-pill stale">${d}日</span>`;
@@ -1061,8 +1112,11 @@ function renderWeekPanel(f){
   if(!panel) return;
   if(!customers.length){panel.style.display='none';return;}
   const ws=weekStart();
+  // 母数は検索・フェーズ・ランクの絞り込みに連動させない（いつ見ても同じ数字にする）。
+  // 効かせるのは権限による表示範囲と担当者の絞り込みだけ。
+  const scope=weekScope();
   let call=0,futsu=0,mail=0,annai=0;
-  for(const c of f){
+  for(const c of scope){
     for(const l of (c.logs||[])){
       if(!l.date||l.date<ws) continue;
       if(l.type==='通話')call++;
@@ -1071,14 +1125,14 @@ function renderWeekPanel(f){
       else if(TOUCH_TYPES.includes(l.type))annai++;
     }
   }
-  // 未タッチ＝S/Aランクで今週まだ接触していない先
-  const hot=f.filter(c=>c.rank==='S'||c.rank==='A');
-  const untouched=hot.filter(c=>{
-    const t=lastLogDate(c,TOUCH_TYPES);
-    return !t||t<ws;
-  });
+  const weekly=scope.filter(c=>WEEKLY_RANKS.includes(c.rank)&&isFollowing(c));
+  const noAction=weekly.filter(c=>isWeeklyNoAction(c,ws));
+  const sts=scope.map(followStatus);
+  const mitaiouLate=sts.filter(st=>st&&st.kind==='mitaiou'&&st.late).length;
+  const review=sts.filter(st=>st&&st.kind==='misesshoku'&&st.review).length;
   const conn=call+futsu>0?Math.round(call/(call+futsu)*100):null;
   const dupCount=f.filter(c=>c.dupFlag).length;
+  const fa=(mode,label)=>`<div class="wp-alert" onclick="setFocus('${mode}')">${label} — クリックで${focusMode===mode?'解除':'絞り込み'}</div>`;
   panel.style.display='block';
   panel.innerHTML=`
     <div class="wp-title">今週の追客（${ws.slice(5).replace('-','/')}〜・KPI対象外）</div>
@@ -1089,12 +1143,27 @@ function renderWeekPanel(f){
       <span>案内系 <b>${annai}</b></span>
       ${conn!=null?`<span>接続率 <b>${conn}%</b></span>`:''}
     </div>
-    ${untouched.length
-      ? `<div class="wp-alert" onclick="showUntouched()">⚠ S/Aランクで今週ノータッチ ${untouched.length}件 / ${hot.length}件 — クリックで絞り込み</div>`
-      : `<div class="wp-alert ok">✓ S/Aランク ${hot.length}件、今週すべて接触済み</div>`}
+    ${mitaiouLate?fa('mitaiou',`⚠ 未対応（当日超え）${mitaiouLate}件`):''}
+    ${noAction.length
+      ? fa('noaction',`⚠ 今週ノーアクション ${noAction.length} / ${weekly.length}件`)
+      : `<div class="wp-alert ok">✓ A〜Cの追客中 ${weekly.length}件、今週すべてアクション済み</div>`}
+    ${review?fa('review',`⚠ ランク見直し（未接触${NO_CONTACT_REVIEW_DAYS}日超）${review}件`):''}
     ${dupCount
       ? `<div class="wp-alert" onclick="toggleDupOnly()">⚠ 重複疑いあり ${dupCount}件 — クリックで${dupOnly?'解除':'絞り込み'}</div>`
       : ''}`;
+}
+
+// 週次パネルの母数：権限の表示範囲＋担当者の絞り込みだけを効かせた顧客
+function weekScope(){
+  const fs=document.getElementById('filter-staff')?.value||'';
+  const visibleStaff=ROLE_VIEW_ALL.has(currentRole)?null:new Set(
+    currentRole==='manager'?Object.keys(window.STAFF_MAP||{}).filter(n=>(window.STAFF_MAP[n].team===currentTeam)):
+    [normName(currentStaffName)]);
+  return customers.filter(c=>{
+    if(visibleStaff&&!visibleStaff.has(normName(c.staff))) return false;
+    if(fs&&normName(c.staff)!==normName(fs)) return false;
+    return true;
+  });
 }
 
 // 重複疑いだけに絞る（トグル）
@@ -1103,10 +1172,13 @@ function toggleDupOnly(){
   renderList();
 }
 
-// 未タッチだけに絞る（トグル）。ソートも追客リスト順に切り替える。
-function showUntouched(){
-  untouchedOnly=!untouchedOnly;
-  if(untouchedOnly){const s=document.getElementById('sort-select'); if(s) s.value='touch_old';}
+// 週次パネルのアラートで絞り込む（同じものをもう一度押すと解除）。並び順も合わせて切り替える。
+function setFocus(mode){
+  focusMode=(focusMode===mode)?null:mode;
+  if(focusMode){
+    const s=document.getElementById('sort-select');
+    if(s) s.value=(focusMode==='mitaiou')?'hankyo_old':'touch_old';
+  }
   renderList();
 }
 
