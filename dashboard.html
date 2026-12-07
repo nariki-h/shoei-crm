@@ -2368,9 +2368,18 @@ function computeStats(basis,months){
     const p=shiireProfit(it);
     const name=disp(it.Tantosha||'—');
     // 仕入は入金基準でも決済基準と同じ扱い（販売決済日で確定粗利）
+    // ただし入金基準では、販売決済日がまだ来ていないものは実績に入れず「入金予定」として扱う。
     if(basis!=='keiyaku'){
       if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,months)){
-        const o=ensure(name); o.shiireCnt++; o.shiire+=p.kakutei;
+        const o=ensure(name);
+        if(basis==='nyukin'&&isFutureDate(it.SellKessaiDate)){
+          o.yotei+=p.kakutei; o.yoteiCnt++;
+          const item={p:(it.Title||'仕入物件')+'（仕入）',d:normDateStr(it.SellKessaiDate),a:p.kakutei,t:'仕入'};
+          o.yoteiList.push(item);
+          legYoteiList.push({p:item.p,d:item.d,a:p.kakutei,own:p.kakutei,s:0,t:'仕入'});
+        } else {
+          o.shiireCnt++; o.shiire+=p.kakutei;
+        }
       }
     } else {
       if(it.BuyKeiyakuDate&&inPeriod(it.BuyKeiyakuDate,months)){
@@ -2446,7 +2455,8 @@ function computeTsuusan(basis,fy){
   (shiireData||[]).forEach(it=>{
     const p=shiireProfit(it);
     if(basis!=='keiyaku'){
-      if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,fyMonths)){
+      if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,fyMonths)
+         &&!(basis==='nyukin'&&isFutureDate(it.SellKessaiDate))){
         const o=ensure(it.Tantosha||'—'); o.shiireCnt++; o.shiire+=p.kakutei;
         const mi=monthIdx(it.SellKessaiDate); if(mi>=0)o.monthly[mi]+=p.kakutei;
       }
@@ -2977,6 +2987,17 @@ async function submitShiire(){
 // 確定粗利＝実売価格−原価（販売決済のタイミングで確定）
 // 「確定」の判定は販売決済日の有無。実売価格だけ入って決済日が空の物件は
 // どの月にもカウントされないため、一覧で「決済日未入力」の警告を出す。
+// 日付文字列(YYYY-MM-DD / YYYY/MM/DD)を YYYY-MM-DD にそろえる
+function normDateStr(d){
+  const m=String(d||'').replace(/\//g,'-').match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  return m?`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`:'';
+}
+// 今日（端末のローカル日付）より後の日付か。仕入の販売決済日が未到来かどうかの判定に使う。
+function isFutureDate(d){
+  const s=normDateStr(d); if(!s) return false;
+  const n=new Date(); const today=`${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
+  return s>today;
+}
 function shiireProfit(it){
   const cost=shNum(it.BuyPrice)+shNum(it.Expenses);
   const mikomi=shNum(it.PlanSellPrice)-cost;
