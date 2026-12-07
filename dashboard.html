@@ -505,7 +505,8 @@ table.uri tfoot td{font-weight:700;background:var(--bg);border-top:2px solid var
            <label class="sh-lb">仕入決済日<input class="sh-in" id="sh-buykessai" type="date"></label>
            <label class="sh-lb">販売契約日<input class="sh-in" id="sh-sellkeiyaku" type="date"></label>
            <label class="sh-lb">実売価格<input class="sh-in sh-num" id="sh-actualsell" type="text" inputmode="numeric"></label>
-           <label class="sh-lb">販売決済日<input class="sh-in" id="sh-sellkessai" type="date"></label>
+           <label class="sh-lb">販売決済予定日<input class="sh-in" id="sh-sellkessai" type="date"></label>
+           <label class="sh-lb">入金日<input class="sh-in" id="sh-nyukin" type="date"></label>
            <label class="sh-lb">金融機関<input class="sh-in" id="sh-bank" type="text"></label>
            <label class="sh-lb">融資額<input class="sh-in sh-num" id="sh-loan" type="text" inputmode="numeric"></label>
            <label class="sh-lb">返済期限<input class="sh-in" id="sh-loandue" type="date"></label>
@@ -531,7 +532,7 @@ table.uri tfoot td{font-weight:700;background:var(--bg);border-top:2px solid var
        <div class="uri-table-wrap">
          <table class="uri">
            <thead><tr>
-             <th class="left">物件名</th><th class="left">担当者</th><th>ステータス</th><th>仕入契約日</th><th>販売決済日</th>
+             <th class="left">物件名</th><th class="left">担当者</th><th>ステータス</th><th>仕入契約日</th><th>販売決済予定日<br>／入金日</th>
              <th>原価</th><th>見込み粗利</th><th>確定粗利</th><th>差異</th><th>操作</th>
            </tr></thead>
            <tbody id="sh-tbody"></tbody>
@@ -2309,7 +2310,7 @@ function halfMonthsOf(fy,h){const a=[];if(h===1){for(let m=4;m<=9;m++)a.push({ye
 function fyMonthsOf(fy){const a=[];for(let i=0;i<12;i++){const m=(3+i)%12+1;a.push({year:m>=4?fy:fy+1,month:m});}return a;}
 // 期間内の個人別集計。basisで契約基準/入金基準を切替。
 // 仲介：契約基準はAP33を契約日、入金基準はAP33を決済日で計上。ストックは常に個人成績から除外。
-// 仕入：契約基準は仕入契約日で「見込み粗利」、入金基準は販売決済日で「確定粗利」のみ合算。
+// 仕入：契約基準は仕入契約日で「見込み粗利」、決済基準は販売決済日で「確定粗利」、入金基準は入金日で計上（入金日が空なら入金予定）。
 function computeStats(basis,months){
   const dateOfChukai=r=>basis==='kessai'?r.kessaiDate:r.keiyakuDate;
   const stockOf=r=>Math.max(0,Math.min(r.stock||0,r.uriage||0));
@@ -2367,19 +2368,25 @@ function computeStats(basis,months){
   (shiireData||[]).forEach(it=>{
     const p=shiireProfit(it);
     const name=disp(it.Tantosha||'—');
-    // 仕入は入金基準でも決済基準と同じ扱い（販売決済日で確定粗利）
-    // ただし入金基準では、販売決済日がまだ来ていないものは実績に入れず「入金予定」として扱う。
-    if(basis!=='keiyaku'){
-      if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,months)){
-        const o=ensure(name);
-        if(basis==='nyukin'&&isFutureDate(it.SellKessaiDate)){
-          o.yotei+=p.kakutei; o.yoteiCnt++;
-          const item={p:(it.Title||'仕入物件')+'（仕入）',d:normDateStr(it.SellKessaiDate),a:p.kakutei,t:'仕入'};
-          o.yoteiList.push(item);
-          legYoteiList.push({p:item.p,d:item.d,a:p.kakutei,own:p.kakutei,s:0,t:'仕入'});
-        } else {
-          o.shiireCnt++; o.shiire+=p.kakutei;
+    if(basis==='nyukin'){
+      // 入金基準：入金日が入っていれば、その日付で入金済み（確定粗利）。
+      // 入金日が空で販売決済予定日が期間内なら「入金予定」（実売優先の粗利）として別枠に置く。
+      if(it.Status==='解約'){ /* 対象外 */ }
+      else if(it.NyukinDate){
+        if(inPeriod(it.NyukinDate,months)){
+          const o=ensure(name); o.shiireCnt++; o.shiire+=shiireBestProfit(it).value;
         }
+      } else if(it.SellKessaiDate&&inPeriod(it.SellKessaiDate,months)){
+        const v=shiireBestProfit(it).value;
+        const o=ensure(name); o.yotei+=v; o.yoteiCnt++;
+        const item={p:(it.Title||'仕入物件')+'（仕入）',d:normDateStr(it.SellKessaiDate),a:v,t:'仕入'};
+        o.yoteiList.push(item);
+        legYoteiList.push({p:item.p,d:item.d,a:v,own:v,s:0,t:'仕入'});
+      }
+    } else if(basis!=='keiyaku'){
+      // 決済基準：販売決済日で確定粗利
+      if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,months)){
+        const o=ensure(name); o.shiireCnt++; o.shiire+=p.kakutei;
       }
     } else {
       if(it.BuyKeiyakuDate&&inPeriod(it.BuyKeiyakuDate,months)){
@@ -2454,9 +2461,15 @@ function computeTsuusan(basis,fy){
   }
   (shiireData||[]).forEach(it=>{
     const p=shiireProfit(it);
-    if(basis!=='keiyaku'){
-      if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,fyMonths)
-         &&!(basis==='nyukin'&&isFutureDate(it.SellKessaiDate))){
+    if(basis==='nyukin'){
+      // 入金基準：入金日が入っているものだけ、その月に計上
+      if(it.Status!=='解約'&&it.NyukinDate&&inPeriod(it.NyukinDate,fyMonths)){
+        const v=shiireBestProfit(it).value;
+        const o=ensure(it.Tantosha||'—'); o.shiireCnt++; o.shiire+=v;
+        const mi=monthIdx(it.NyukinDate); if(mi>=0)o.monthly[mi]+=v;
+      }
+    } else if(basis!=='keiyaku'){
+      if(p.settled&&p.kakutei!=null&&inPeriod(it.SellKessaiDate,fyMonths)){
         const o=ensure(it.Tantosha||'—'); o.shiireCnt++; o.shiire+=p.kakutei;
         const mi=monthIdx(it.SellKessaiDate); if(mi>=0)o.monthly[mi]+=p.kakutei;
       }
@@ -2880,7 +2893,7 @@ function reExtractSheet(name){
 
 function resetShiireForm(){
   ['sh-name','sh-buy','sh-exp','sh-plansell','sh-arari','sh-actualsell','sh-bank','sh-loan','sh-memo'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
-  ['sh-buykeiyaku','sh-buykessai','sh-sellkeiyaku','sh-sellkessai','sh-loandue'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
+  ['sh-buykeiyaku','sh-buykessai','sh-sellkeiyaku','sh-sellkessai','sh-nyukin','sh-loandue'].forEach(id=>{const e=document.getElementById(id);if(e)e.value='';});
   document.getElementById('sh-status').value='仕入検討';
   fillShiireStaff('');
   shiireAttachBuf=null; shiireAttachName='';
@@ -2910,13 +2923,14 @@ function editShiire(id){
   document.getElementById('sh-buykessai').value=d10(it.BuyKessaiDate);
   document.getElementById('sh-sellkeiyaku').value=d10(it.SellKeiyakuDate);
   document.getElementById('sh-sellkessai').value=d10(it.SellKessaiDate);
+  document.getElementById('sh-nyukin').value=d10(it.NyukinDate);
   document.getElementById('sh-loandue').value=d10(it.LoanDueDate);
   shCalcArari();
   shiireEditId=it.Id!==undefined?it.Id:it.ID;
   shiireAttachBuf=null; shiireAttachName='';   // 編集時は原本の差し替えはしない
   document.getElementById('sh-submit').textContent='✓ 更新する';
   const note=document.getElementById('sh-extract-note');
-  note.style.color='#2563eb'; note.textContent='「'+(it.Title||'')+'」を編集中です。実売価格や決済日を追記すると確定に変わります。';
+  note.style.color='#2563eb'; note.textContent='「'+(it.Title||'')+'」を編集中です。実売価格や決済日を追記すると確定に、入金日を入れると入金済みに変わります。';
   document.getElementById('sh-drop').scrollIntoView({behavior:'smooth',block:'center'});
 }
 
@@ -2959,6 +2973,7 @@ async function submitShiire(){
   const bs=dv('sh-buykessai');  if(bs)fields.BuyKessaiDate=bs;
   const sk=dv('sh-sellkeiyaku');if(sk)fields.SellKeiyakuDate=sk;
   const ss=dv('sh-sellkessai'); if(ss)fields.SellKessaiDate=ss;
+  fields.NyukinDate=dv('sh-nyukin');   // 空欄にしたら入金日を消す（未入金に戻す）
   const ld=dv('sh-loandue');    if(ld)fields.LoanDueDate=ld;
   const btn=document.getElementById('sh-submit'); btn.disabled=true;
   msg.style.color='var(--text2)'; msg.textContent=shiireEditId?'更新中...':'登録中...';
@@ -2991,12 +3006,6 @@ async function submitShiire(){
 function normDateStr(d){
   const m=String(d||'').replace(/\//g,'-').match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
   return m?`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`:'';
-}
-// 今日（端末のローカル日付）より後の日付か。仕入の販売決済日が未到来かどうかの判定に使う。
-function isFutureDate(d){
-  const s=normDateStr(d); if(!s) return false;
-  const n=new Date(); const today=`${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
-  return s>today;
 }
 function shiireProfit(it){
   const cost=shNum(it.BuyPrice)+shNum(it.Expenses);
@@ -3097,7 +3106,7 @@ function renderShiire(){
       <td class="left">${it.Tantosha||'—'}</td>
       <td>${it.Status||'—'} ${badge}</td>
       <td>${it.BuyKeiyakuDate?d10(it.BuyKeiyakuDate):'<span style="color:var(--text3);">未入力</span>'}</td>
-      <td>${d10(it.SellKessaiDate)}</td>
+      <td>${d10(it.SellKessaiDate)}<div style="font-size:10px;color:${it.NyukinDate?'#15803d':'var(--text3)'};">${it.NyukinDate?'入金 '+d10(it.NyukinDate):'未入金'}</div></td>
       <td title="仕入 ${yen(shNum(it.BuyPrice))} ＋ 諸経費 ${yen(shNum(it.Expenses))}">${yen(p.cost)}</td>
       <td style="color:${p.mikomi<0?'#dc2626':'inherit'};">${yen(p.mikomi)}${pct(p.mikomi,shNum(it.PlanSellPrice))}</td>
       <td>${kakuteiCell}</td>
