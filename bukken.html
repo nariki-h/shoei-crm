@@ -324,6 +324,10 @@ td.sub{color:var(--text-sub);}
 .st-終了{background:#f5f5f5;color:#6b7280;}
 .st-紹介不可{background:#fef2ee;color:#c0392b;}
 .dot-notify{color:var(--success);font-weight:700;}
+.tg-teian{display:inline-block;margin-left:4px;font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;background:var(--accent-light);color:var(--accent);vertical-align:1px;}
+.pb-chk{display:inline-flex;align-items:center;gap:6px;font-size:13px!important;color:var(--text)!important;cursor:pointer;}
+.pb-chk input{width:auto!important;margin:0;}
+.fi input[readonly]{background:var(--bg);color:var(--text-sub);}
 .copybtn{margin-left:6px;padding:2px 7px;font-size:10px;border:1px solid var(--border);background:var(--surface);color:var(--text-sub);border-radius:5px;cursor:pointer;}
 .copybtn:hover{border-color:var(--accent);color:var(--accent);}
 .tblcount{padding:6px 16px;font-size:11px;color:var(--text-muted);background:var(--bg);border-bottom:1px solid var(--border);flex-shrink:0;}
@@ -665,7 +669,8 @@ const F={title:'Title',pub:'PubStatus',sale:'SaleStatus',acq:'AcquiredDate',chk:
   land:'LandArea',bldg:'BuildingArea',layout:'Layout',
   sc:'SellerCompany',sn:'SellerContact',st:'SellerTel',intro:'IntroOK',inote:'IntroNote',memo:'Memo',
   src:'SourceUrl',folder:'FolderUrl',pdf:'CustomerPdfUrl',other:'OtherDocUrl',
-  nf:'NotifyFlag',na:'NotifiedAt',nc:'NotifiedCount',nl:'NotifyLog'};
+  nf:'NotifyFlag',na:'NotifiedAt',nc:'NotifiedCount',nl:'NotifyLog',
+  teian:'Teian'};
 
 let msalApp=null,currentUser=null,items=[],cur=null,view='active',listType=null;
 let currentRole='member'; // 担当者マスターの「役職」。CSV書き出しはadminのみ（CRMと同じ）
@@ -828,7 +833,7 @@ async function uploadFile(file,folderPath,forcedName){
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function initFilters(){
   document.getElementById('f-ward').innerHTML='<option value="">すべての市区</option>'+AREAS.map(a=>`<option>${a}</option>`).join('');
-  document.getElementById('f-type').innerHTML='<option value="">すべての種別</option>'+KINDS.map(a=>`<option>${a}</option>`).join('');
+  document.getElementById('f-type').innerHTML='<option value="">すべての種別</option>'+KINDS.map(a=>`<option>${a}</option>`+(a==='土地'?'<option value="土地/提案型">土地（提案型のみ）</option>':'')).join('');
 }
 function toggleFilters(){
   const fb=document.getElementById('filterbar');const open=fb.classList.toggle('fb-open');
@@ -871,7 +876,8 @@ function filtered(){
     if(view==='active'&&i[F.sale]==='終了')return false;
     if(view==='notify'&&!i[F.nf])return false;
     if(w&&i[F.ward]!==w)return false;
-    if(t&&i[F.type]!==t)return false;
+    if(t==='土地/提案型'){if(i[F.type]!=='土地'||!i[F.teian])return false;}
+    else if(t&&i[F.type]!==t)return false;
     // 多区画は幅を持つので「範囲が重なるか」で判定する
     const p0=nv(i[F.price]); const p1=nv(i[F.pricemax])??p0;
     if(pmin!==null&&(p1===null||p1<pmin))return false;
@@ -947,7 +953,7 @@ function renderList(){
   const head=COLS.map(c=>c.nosort?`<th class="${c.c||''}" style="cursor:default;">${c.l}</th>`:`<th class="${c.c||''}" onclick="sortBy('${c.k}')">${c.l}${sortKey===c.k?` <span class="ar">${sortDir>0?'▲':'▼'}</span>`:''}</th>`).join('');
   const body=rows.map(i=>`<tr onclick="select(${i.Id})">
     <td class="nm">${esc(i[F.title]||'(名称未設定)')}</td>
-    <td class="sub ctr">${esc(i[F.type]||'')}</td>
+    <td class="sub ctr">${esc(i[F.type]||'')}${i[F.teian]?'<span class="tg-teian">提案型</span>':''}</td>
     <td class="num">${fmtRange(i[F.price],i[F.pricemax])}${nv(i[F.units])?`<span class="sub" style="font-size:10px;"> (${i[F.units]}区画)</span>`:''}</td>
     <td class="num sub">${fmtRange(i[F.land],i[F.landmax])}</td>
     <td class="num sub">${fmtRange(i[F.bldg],i[F.bldgmax])}</td>
@@ -965,7 +971,7 @@ function renderList(){
   const cards=rows.map(i=>`<li onclick="select(${i.Id})">
     <div class="mc-top"><span class="mc-nm">${esc(i[F.title]||'(名称未設定)')}</span><span class="st-pill st-${esc(i[F.sale]||'販売中')}">${esc(i[F.sale]||'—')}</span></div>
     <div class="mc-price">${fmtRange(i[F.price],i[F.pricemax])}<small>万円</small>${nv(i[F.units])?`<small> ・${i[F.units]}区画</small>`:''}</div>
-    <div class="mc-meta">${[esc(i[F.type]||''),esc((i[F.ward]||'')+addrLabel(i)),stationLabel(i),nv(i[F.land])!==null?`土地 ${fmtRange(i[F.land],i[F.landmax])}㎡`:''].filter(Boolean).join('<span class="mc-sep"></span>')}</div>
+    <div class="mc-meta">${[esc(i[F.type]||'')+(i[F.teian]?'・提案型':''),esc((i[F.ward]||'')+addrLabel(i)),stationLabel(i),nv(i[F.land])!==null?`土地 ${fmtRange(i[F.land],i[F.landmax])}㎡`:''].filter(Boolean).join('<span class="mc-sep"></span>')}</div>
     <div class="mc-links">${urlOf(i[F.pdf])?pdfCell(i):''}${(urlOf(i[F.other])||urlOf(i[F.folder]))?otherCell(i):''}${i[F.nf]?'<span class="dot-notify">● 通知待ち</span>':''}</div>
   </li>`).join('');
   document.getElementById('tbl').innerHTML=`<table class="bk"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table><ul class="mcards">${cards}</ul>`;
@@ -975,7 +981,7 @@ function renderList(){
 /* ================= CSV書き出し ================= */
 /* 一覧で今表示している物件（絞り込み・並び順を反映）を書き出す。Excelで文字化けしないようUTF-8 BOM付き。 */
 const CSV_COLS=[
-  ['ID',i=>i.Id],['物件名',i=>i[F.title]],['公開区分',i=>i[F.pub]],['状況',i=>i[F.sale]],['種別',i=>i[F.type]],
+  ['ID',i=>i.Id],['物件名',i=>i[F.title]],['公開区分',i=>i[F.pub]],['状況',i=>i[F.sale]],['種別',i=>i[F.type]],['提案型',i=>i[F.teian]?'提案型':''],
   ['価格(万円)',i=>i[F.price]],['価格上限(万円)',i=>i[F.pricemax]],['区画数',i=>i[F.units]],['価格帯',i=>i[F.band]],
   ['当初価格(万円)',i=>i[F.fprice]],['当初価格メモ',i=>i[F.fnote]],
   ['都道府県',i=>i[F.pref]],['市区',i=>i[F.ward]],['所在地',i=>i[F.addr]],['表示用住所',i=>i[F.daddr]],['エリア',i=>i[F.area]],
@@ -1030,6 +1036,7 @@ function tog(el,name){
 }
 function renderForm(){
   const i=cur;
+  teianOn=!!(i&&i[F.teian]);
   document.getElementById('head-title').textContent=i[F.title]||'新規物件';
   const st=document.getElementById('head-status');
   st.textContent=i[F.sale]||'販売中';st.className='st-pill st-'+(i[F.sale]||'販売中');
@@ -1046,13 +1053,14 @@ function renderForm(){
         <input id="f_title" value="${esc(i[F.title]||'')}" placeholder="例：品川区戸越 条件付土地 13,980万"></div>
       <div class="fi"><label>公開区分</label><select id="f_pub">${opt(PUB,i[F.pub])}</select></div>
       <div class="fi"><label>販売状況</label><select id="f_sale" onchange="syncStatus()">${opt(SALE,i[F.sale])}</select></div>
-      <div class="fi"><label>種別 <span style="color:var(--accent);">＊CRMと同一</span></label><select id="f_type" onchange="renderListing()">${opt(KINDS,i[F.type])}</select></div>
+      <div class="fi"><label>種別 <span style="color:var(--accent);">＊CRMと同一</span></label><select id="f_type" onchange="onTypeChange()">${opt(KINDS,i[F.type])}</select></div>
       <div class="fi"><label>現在価格（万円）</label>
         <div style="display:flex;align-items:center;gap:6px;">
           <input id="f_price" type="number" value="${i[F.price]??''}" placeholder="13980" style="flex:1;">
           <span style="color:var(--text-muted);">〜</span>
           <input id="f_pricemax" type="number" value="${i[F.pricemax]??''}" placeholder="多区画のみ" style="flex:1;">
         </div><div class="hint">左が最低価格。通知の照合はこの値を使います</div></div>
+      <div id="pb-wrap" style="display:contents;"></div>
       <div class="fi"><label>区画数・棟数</label><input id="f_units" type="number" value="${i[F.units]??''}" placeholder="単一なら空欄"></div>
       <div class="fi"><label>都道府県</label><input id="f_pref" value="${esc(i[F.pref]||'東京都')}"></div>
       <div class="fi"><label>市区 <span style="color:var(--accent);">＊照合キー</span></label><select id="f_ward">${opt(AREAS,i[F.ward])}</select></div>
@@ -1231,6 +1239,7 @@ function collect(){
   b[F.area]=val('f_area');b[F.band]=val('f_band');
   b[F.sc]=val('f_sc');b[F.sn]=val('f_sn');b[F.st]=val('f_st');b[F.inote]=val('f_inote');
   b[F.fprice]=num('f_fprice');b[F.fnote]=val('f_fnote');b[F.memo]=val('f_memo');
+  if(hasTeianCol())b[F.teian]=val('f_type')==='土地'&&teianOn; // 列が無いうちは送らない（保存エラーを防ぐ）
   return b;
 }
 async function save(){
@@ -1367,8 +1376,10 @@ const LDEFS=[
   L('chimoku','地目','sel',['宅地','田','畑','山林','雑種地','原野','その他'],[LAND]),
   L('landStatus','土地状況','sel',['更地','古家有り','古家有り更地渡し','未造成'],[LAND]),
   L('buildCond','建築条件','sel',['条件なし','建築条件付き'],[LAND]),
-  L('planPrice','参考プラン 建物価格（万円）','num',null,[LAND]),
-  L('planArea','参考プラン 建物面積（㎡）','num',null,[LAND]),
+  /* base:true は「基本情報」の価格の内訳で出す（掲載用情報には出さない）。値は同じ _listing.json に入る */
+  L('landPrice','土地代金（万円）','num',null,[LAND],{base:true}),
+  L('planPrice','参考プラン 建物価格（万円）','num',null,[LAND],{base:true}),
+  L('planArea','参考プラン 建物面積（㎡）','num',null,[LAND],{base:true}),
   {h:'建物',kinds:[HOUSE,MS]},
   L('msKind','マンション種別','sel',['マンション','タウンハウス'],[MS]),
   L('msName','マンション名','text',null,[MS]),
@@ -1431,6 +1442,49 @@ function kindOf(t){return ({'土地':LAND,'条件付土地':LAND,'新築':HOUSE,
 function listingPath(i){return folderPathOf(i)+'/'+LISTING_FILE;}
 function curKind(){const e=document.getElementById('f_type');return kindOf(e?e.value:(cur&&cur[F.type]));}
 
+/* ================= 価格の内訳（基本情報） =================
+   条件付土地：土地代金＋建物代金。現在価格は合計を自動で入れる（内訳が空なら手入力のまま）。
+     建物面積は「交通・規模」の建物面積（リストの列）を使う。
+   土地：「提案型」にチェックすると、参考プランの建物代金・建物面積を入れられる。
+     現在価格は土地の値段のまま。参考プランの面積はリストの建物面積には入れない。
+   提案型の印だけリストの列（Teian）。内訳は _listing.json に入る。 */
+let teianOn=false;
+function hasTeianCol(){return items.some(x=>Object.prototype.hasOwnProperty.call(x,F.teian))||!!(cur&&Object.prototype.hasOwnProperty.call(cur,F.teian));}
+function pbNum(k,l){const v=listing[k];return `<div class="fi"><label for="L_${k}">${l}</label><input id="L_${k}" type="number" step="any" value="${esc(v??'')}" oninput="syncPrice()"></div>`;}
+function renderPB(){
+  const w=document.getElementById('pb-wrap');if(!w)return;
+  const t=val('f_type');
+  let h='';
+  if(t==='土地'){
+    const ok=hasTeianCol();
+    h+=`<div class="fi full"><label class="pb-chk"><input type="checkbox" id="f_teian"${teianOn?' checked':''}${ok?'':' disabled'} onchange="onTeian(this)"> 提案型（参考プランあり）</label>`
+      +(ok?'':'<div class="hint">「提案型」の列がまだSharePointにありません。列を追加すると選べます</div>')+`</div>`;
+  }
+  const ready=listingFor!==null&&!listingLoading&&(cur&&cur.Id?listingFor===cur.Id:listingFor==='new');
+  const need=t==='条件付土地'||(t==='土地'&&teianOn);
+  if(need&&!ready){
+    h+=`<div class="fi full"><div class="hint">価格の内訳を読み込み中…</div></div>`;
+  }else if(t==='条件付土地'){
+    h+=pbNum('landPrice','土地代金（万円）')+pbNum('planPrice','建物代金（万円）')
+      +`<div class="fi full"><div class="hint">現在価格は土地代金＋建物代金で自動で入ります。建物面積は「交通・規模」の建物面積に入れてください</div></div>`;
+  }else if(t==='土地'&&teianOn){
+    h+=pbNum('planPrice','参考プラン 建物代金（万円）')+pbNum('planArea','参考プラン 建物面積（㎡）')
+      +`<div class="fi full"><div class="hint">現在価格は土地の値段のままです。参考プランの面積は「交通・規模」の建物面積には入れません</div></div>`;
+  }
+  w.innerHTML=h;
+  syncPrice();
+}
+function onTeian(el){teianOn=el.checked;readListingDom();renderPB();}
+function syncPrice(){
+  const fp=document.getElementById('f_price');if(!fp)return;
+  const a=document.getElementById('L_landPrice'),b=document.getElementById('L_planPrice');
+  if(val('f_type')!=='条件付土地'||!a||!b){fp.readOnly=false;return;}
+  const x=num('L_landPrice'),y=num('L_planPrice');
+  if(x===null&&y===null){fp.readOnly=false;return;}
+  fp.value=(x||0)+(y||0);fp.readOnly=true;
+}
+function onTypeChange(){renderListing();}
+
 async function showListing(){
   const w=document.getElementById('lg-wrap');if(!w||!cur)return;
   if(!cur.Id){if(listingFor!=='new'){listing={};listingFor='new';}renderListing(true);return;}
@@ -1447,11 +1501,12 @@ async function showListing(){
 /* 種別を変えたときは、入力中の値を拾ってから描き直す */
 function renderListing(fresh){
   const w=document.getElementById('lg-wrap');if(!w)return;
-  if(listingFor===null||listingLoading)return;
+  if(listingFor===null||listingLoading){renderPB();return;}
   if(!fresh)readListingDom();
+  renderPB();
   const k=curKind();
   if(!k){w.innerHTML=`<div class="hint" style="grid-column:1/-1;">${val('f_type')==='収益'?'収益物件はSUUMOに掲載できないため、掲載用の項目は出していません。':'「基本情報」の種別を選ぶと、その種別の掲載項目が表示されます。'}</div>`;return;}
-  const defs=LDEFS.filter(d=>d.kinds.includes(k));
+  const defs=LDEFS.filter(d=>d.kinds.includes(k)&&!d.base);
   w.innerHTML=defs.map(d=>d.h?`<div class="lg-h">${d.h}</div>`:fieldHtml(d)).join('');
   w.querySelectorAll('[data-max]').forEach(el=>{const f=()=>{const c=document.getElementById(el.id+'_c');if(c){c.textContent=el.value.length+' / '+el.dataset.max;c.classList.toggle('over',el.value.length>+el.dataset.max);}};el.addEventListener('input',f);f();});
 }
@@ -1495,7 +1550,9 @@ function collectListing(){
   if(cur&&cur.Id&&listingFor!==cur.Id)return null;
   if(cur&&!cur.Id&&listingFor!=='new')return null;
   readListingDom();
-  return JSON.parse(JSON.stringify(listing));
+  const o=JSON.parse(JSON.stringify(listing));
+  if(val('f_type')==='条件付土地'&&num('f_bldg')!==null)o.planArea=num('f_bldg');
+  return o;
 }
 async function saveListing(item,fields,type){
   const token=await getToken();const digest=await getDigest(token);
