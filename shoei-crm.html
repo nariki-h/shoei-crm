@@ -1294,7 +1294,7 @@ function renderDetail(){
           </div>
           <div class="log-form" id="log-form" style="display:none;">
             <div class="log-form-row">
-              <input type="date" id="log-date" value="${new Date().toISOString().slice(0,10)}"/>
+              <input type="date" id="log-date" value="${localYMD(new Date())}"/>
               <select id="log-staff-select" style="font-size:12px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);">
                 ${(window.SALES_LIST||window.STAFF_LIST||[]).map(s=>`<option value="${s}"${normName(s)===normName(currentStaffName)?' selected':''}>${s}</option>`).join('')}
               </select>
@@ -1956,7 +1956,7 @@ async function quickLogFutsu(){
   const btn=document.getElementById('btn-futsu');
   if(btn&&btn.disabled) return;
   if(btn) btn.disabled=true;
-  const date=new Date().toISOString().slice(0,10);
+  const date=localYMD(new Date());
   const staffSel=currentStaffName||'';
   try{
     const r=await spAdd('活動履歴リスト',{

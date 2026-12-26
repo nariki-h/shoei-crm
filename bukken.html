@@ -943,7 +943,7 @@ function otherCell(i){
   return h;
 }
 function fmtN(v){return v===null||v===undefined||v===''?'':Number(v).toLocaleString();}
-function fmtD(v){return v?String(v).slice(0,10).replace(/-/g,'/'):'';}
+function fmtD(v){return d10(v).replace(/-/g,'/');}
 function renderList(){
   const rows=filtered();
   document.getElementById('count').textContent=`${rows.length} 件 / 全 ${items.length} 件`;
@@ -1026,7 +1026,14 @@ function today(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth
 /* ================= フォーム ================= */
 function opt(list,v){return ['<option value=""></option>'].concat(list.map(x=>`<option${x===v?' selected':''}>${esc(x)}</option>`)).join('');}
 function urlOf(v){return v&&v.Url?v.Url:'';}
-function d10(v){return v?String(v).slice(0,10):'';}
+// SharePointはUTCで返す（日本の0時＝前日15:00Z）ので、日本時間に直してから日付を切り出す。
+function d10(v){
+  if(!v)return '';
+  const s=String(v);
+  if(!s.includes('T'))return s.slice(0,10);
+  const t=Date.parse(s);
+  return isNaN(t)?s.slice(0,10):new Date(t+9*3600000).toISOString().slice(0,10);
+}
 function secCls(n){return openSecs.has(n)?'':' closed';}
 function secCar(n){return openSecs.has(n)?'▾':'▸';}
 function tog(el,name){

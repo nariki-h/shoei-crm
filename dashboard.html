@@ -892,12 +892,14 @@ function calcHankyoBreakdown(customers,months){
 const COV_TOUCH=['案内','再案内','来社','LP','オンライン','その他','通話'];
 const COV_HOT_PHASES=['連絡済','案内','物件待ち','来社','申込'];
 
+// 日本時間の日付（YYYY-MM-DD）。toISOString()だけだと朝9時前は前日になる。
+function jstYMD(ms){return new Date(ms+9*3600000).toISOString().slice(0,10);}
 function renderCoverage(customers,cases,logs){
   const el=document.getElementById('coverage-body');
   if(!el) return;
   const now=Date.now();
-  const d7=new Date(now-7*86400000).toISOString().slice(0,10);
-  const d30=new Date(now-30*86400000).toISOString().slice(0,10);
+  const d7=jstYMD(now-7*86400000);
+  const d30=jstYMD(now-30*86400000);
 
   let call=0,futsu=0,mail=0;
   for(const l of logs){
@@ -1962,7 +1964,7 @@ const escAttr=v=>escH(v).replace(/\n/g,'&#10;');
 const bukkenName=r=>r.jukyo||r.shozai||('№'+(r.no||'—'));
 
 function nyukinRows(list,months,showAll){
-  const today=new Date().toISOString().slice(0,10);
+  const today=jstYMD(Date.now());
   const out=[];
   (list||[]).forEach(r=>{
     (r.nyukin||[]).forEach(x=>{
@@ -2049,7 +2051,7 @@ function exportNyukinCsv(){
   const blob=new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8;'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download=`入金明細_${new Date().toISOString().slice(0,10)}.csv`;
+  a.download=`入金明細_${jstYMD(Date.now())}.csv`;
   document.body.appendChild(a);a.click();document.body.removeChild(a);
   URL.revokeObjectURL(a.href);
   showToast(`${nyukinListCache.length}件をCSV出力しました`);
@@ -2112,7 +2114,7 @@ function renderUriage(){
   // 期間内に予定日がある未入金レグ（＝この期間の入金予定）
   const planIn=isNyukin?allNyukinPlanLegs(denpyoData).filter(l=>inPeriod(l.date,months)):[];
   const totPlanIn=planIn.reduce((a,l)=>a+l.amount,0);
-  const today=new Date().toISOString().slice(0,10);
+  const today=jstYMD(Date.now());
   const lateCnt=pendingList.filter(x=>x.plan&&x.plan<today).length;
 
   document.getElementById('uri-cards').innerHTML=`
