@@ -562,8 +562,9 @@ let staffTeamMap={};
 // 目標の人数にカウントしない担当者（実績はKPI表・合計に載るが、目標の分母には入れない）。
 // EXCLUDED_STAFF（集計そのものから除外）とは別物なので注意。
 const TARGET_EXCLUDED_STAFF=new Set(['成木健介']);
-function targetHeadcount(staffList){
-  return Math.max(1,(staffList||[]).filter(s=>!TARGET_EXCLUDED_STAFF.has(s)).length);
+// 退職者は、退職日の翌月から人数に数えない（退職日が空欄なら全期間で数えない）。
+function targetHeadcount(staffList,mo){
+  return Math.max(1,(staffList||[]).filter(s=>!TARGET_EXCLUDED_STAFF.has(s)&&!retiredAt(s,mo)).length);
 }
 
 let msalApp=null, currentUser=null;
@@ -846,17 +847,36 @@ const EXCLUDED_STAFF=new Set(['CO事業部','その他']);
    人が増えたらSharePointの役職を設定するだけでよく、ここを編集する必要はない。 */
 const NON_SALES_ROLES=new Set(['office','viewer','事務','閲覧','閲覧のみ']);
 const staffRoleOf=item=>String(item['OData__x5f79__x8077_']||item['役職']||'').trim();
+/* 退職者：担当者マスターの権限レベルを「退職」、退職日(RetireDate)に日付を入れる。行は消さないこと。
+   名前の行（KPI表・達成状況）は隠すが、過去の件数・売上は部署とチームの合計に残す。
+   KPI表は、期間内に実績があるときだけ「退職者」の1行にまとめる。 */
+const RETIRED_ROLE='退職';
+let retiredMap=new Map();   // normName(氏名) → 退職日 'YYYY-MM-DD'（未入力は ''）
+function isRetired(name){return retiredMap.has(normName(name));}
+// その月({year,month})の時点で退職済みか。退職した月までは在籍として扱う。
+function retiredAt(name,mo){
+  if(!isRetired(name)) return false;
+  const d=retiredMap.get(normName(name));
+  if(!d||!mo) return true;
+  return `${mo.year}-${String(mo.month).padStart(2,'0')}`>d.slice(0,7);
+}
+// 反響の担当者：退職者から引き継いだ顧客は、CRMが控えた「反響時の担当者」(HankyoStaff)で数える。
+const hankyoOwner=c=>c.HankyoStaff||c['OData__x62c5__x5f53__x8005_']||'';
 // 担当者マスターのアイテム配列 → 集計対象の氏名配列
 function salesStaffNames(items){
+  retiredMap=new Map((items||[]).filter(s=>s.Title&&staffRoleOf(s)===RETIRED_ROLE)
+    .map(s=>[normName(s.Title),s.RetireDate?jstYMD(new Date(s.RetireDate).getTime()):'']));
   const isNonSales=r=>NON_SALES_ROLES.has(r)||NON_SALES_ROLES.has(r.toLowerCase());
   return (items||[])
     .filter(s=>s.Title&&!EXCLUDED_STAFF.has(s.Title)&&!isNonSales(staffRoleOf(s)))
     .map(s=>s.Title);
 }
-// 担当者判定：staff指定時は完全一致、null（=全体集計）時は「KPI表に行がある担当者」だけ。
+// 担当者判定：staffは氏名、または氏名の配列（退職者のまとめ行）。
+// staff指定時は完全一致、null（=全体集計）時は「KPI表に行がある担当者」だけ。
 // 旧実装は !EXCLUDED_STAFF.has(owner) だったため、担当者が空欄の顧客や
 // 担当者マスターに存在しない名前まで合計に混入し、内訳の和と合計が食い違っていた。
 function ownerIncluded(owner,staff){
+  if(Array.isArray(staff)) return staff.includes(owner);
   if(staff) return owner===staff;
   if(!owner) return false;                      // 担当者が未割り当て → 対象外
   if(EXCLUDED_STAFF.has(owner)) return false;   // CO事業部・その他 → 対象外
@@ -874,7 +894,7 @@ function calcHankyoBreakdown(customers,months){
   for(const c of customers){
     if(!inPeriod(hankyoDate(c),months)) continue;
     total++;
-    const owner=c['OData__x62c5__x5f53__x8005_']||'';
+    const owner=hankyoOwner(c);
     if(ownerIncluded(owner,null)) included++;
     else ex.set(owner,(ex.get(owner)||0)+1);
   }
@@ -1035,7 +1055,7 @@ function calcKPIPeriod(customers,cases,logs,staff,months){
 
   // 反響：顧客リスト側の担当者で数える（活動履歴の担当者ではない）
   const myCustomers=customers.filter(c=>{
-    const isStaff=ownerIncluded(c['OData__x62c5__x5f53__x8005_']||'',staff);
+    const isStaff=ownerIncluded(hankyoOwner(c),staff);
     return isStaff&&inPeriod(hankyoDate(c),months);
   });
   const hankyoCount=myCustomers.length;
@@ -1089,7 +1109,7 @@ let kpiCsvCache=null;       // モーダルで表示中の内容（CSV出力用�
 
 const KPI_METRICS={
   hankyo:{label:'反響数',
-    rule:'顧客リストの<b>反響時間</b>（空なら作成日）が期間内のもの。担当は<b>顧客リストの担当者</b>で判定。担当者が空欄／CO事業部／その他は除外。'},
+    rule:'顧客リストの<b>反響時間</b>（空なら作成日）が期間内のもの。担当は<b>顧客リストの担当者</b>で判定（退職者から引き継いだ顧客は<b>反響時の担当者</b>）。担当者が空欄／CO事業部／その他は除外。'},
   contact:{label:'Contact数',
     rule:'案件（顧客）ごとの<b>初回の案内系活動</b>が期間内のものを1件と数える。同じ案件で2回目以降は数えない。担当は<b>その初回活動の担当者</b>。'},
   annai:{label:'案内数',
@@ -1105,7 +1125,9 @@ const KPI_METRICS={
 function openKpiDetail(metric,staffIdx){
   if(!kpiCache){showToast('先に「更新」でデータを読み込んでください',true);return;}
   const {customers,cases,logs,staffList,months}=kpiCache;
-  const staff=(staffIdx>=0&&staffList[staffIdx])?staffList[staffIdx]:null;
+  // staffIdx：0以上=その担当者／-1=合計／-2=退職者のまとめ行
+  const staff=staffIdx===RETIRED_IDX?staffList.filter(isRetired):(staffIdx>=0&&staffList[staffIdx])?staffList[staffIdx]:null;
+  const staffLabel=staffIdx===RETIRED_IDX?'退職者':staff;
   const k=calcKPIPeriod(customers,cases,logs,staff,months);
   const list=(k.lists&&k.lists[metric])||[];
   const meta=KPI_METRICS[metric]||{label:metric,rule:''};
@@ -1139,7 +1161,7 @@ function openKpiDetail(metric,staffIdx){
   if(metric==='hankyo'){
     head=['反響日','顧客名','担当者（顧客）','反響媒体','反響物件','ランク'];
     rows=list.slice().sort((a,b)=>d10(hankyoDate(b)).localeCompare(d10(hankyoDate(a))))
-      .map(c=>[d10(hankyoDate(c)),nameOfCust(c),c['OData__x62c5__x5f53__x8005_']||'',
+      .map(c=>[d10(hankyoDate(c)),nameOfCust(c),hankyoOwner(c),
                c['OData__x53cd__x97ff__x5a92__x4f53_']||'',c['OData__x53cd__x97ff__x7269__x4ef6_']||'',
                c['OData__x30e9__x30f3__x30af_']||'']);
   }else if(metric==='contact'){
@@ -1180,7 +1202,7 @@ function openKpiDetail(metric,staffIdx){
 
   const a=months[0],b=months[months.length-1];
   const span=months.length===1?`${a.year}年${a.month}月`:`${a.year}年${a.month}月〜${b.year}年${b.month}月`;
-  document.getElementById('kpi-modal-title').textContent=`${meta.label}　${rows.length}件　－　${staff||'合計（仲介事業部）'}`;
+  document.getElementById('kpi-modal-title').textContent=`${meta.label}　${rows.length}件　－　${staffLabel||'合計（仲介事業部）'}`;
   document.getElementById('kpi-modal-sub').textContent=`対象期間：${span}`;
   document.getElementById('kpi-modal-rule').innerHTML='<b>数え方：</b>'+meta.rule
     +(orphan?`<div style="margin-top:6px;color:#b45309;"><b>⚠ ${orphan}件が顧客リストと紐付きません。</b>
@@ -1193,7 +1215,7 @@ function openKpiDetail(metric,staffIdx){
         return `<tr${ng?' style="background:#fffbeb;"':''}>${r.map(v=>`<td class="left"${String(v).startsWith('⚠')?' style="color:#b45309;font-size:11px;"':''}>${escH(v)}</td>`).join('')}</tr>`;}).join('')}</tbody>
     </table></div>`
     :'<div class="uri-empty">該当する明細がありません</div>';
-  kpiCsvCache={name:`${meta.label}_${staff||'合計'}_${span}`,head,rows};
+  kpiCsvCache={name:`${meta.label}_${staffLabel||'合計'}_${span}`,head,rows};
   document.getElementById('kpi-modal').classList.add('open');
 }
 function closeKpiModal(){document.getElementById('kpi-modal').classList.remove('open');}
@@ -1210,11 +1232,26 @@ function exportKpiCsv(){
 // KPI表・サマリーの数字をクリック可能にする
 const drill=(metric,staffIdx,val)=>`<span class="drill" onclick="openKpiDetail('${metric}',${staffIdx})" title="内訳を見る">${val}</span>`;
 
+// 退職者のまとめ行。期間内に実績が1件も無ければ出さない。
+const RETIRED_IDX=-2;
+function retiredKpiRow(customers,cases,logs,staffList,months){
+  const names=staffList.filter(isRetired);
+  if(!names.length) return '';
+  const k=calcKPIPeriod(customers,cases,logs,names,months);
+  if(!(k.hankyoCount||k.contactCount||k.annaiCount||k.raishaCount||k.reannaiCount||k.keiyakuCount)) return '';
+  const pct=r=>r!=null?r+'%':'—', d=(m,v)=>drill(m,RETIRED_IDX,v);
+  return `<tr style="color:var(--text3);">
+      <td class="left">退職者</td>
+      <td>${d('hankyo',k.hankyoCount)}</td><td>${d('contact',k.contactCount)}</td><td>${pct(k.conRate)}</td>
+      <td>${d('annai',k.annaiCount)}</td><td>${d('raisha',k.raishaCount)}</td><td>${pct(k.raishaRate)}</td>
+      <td>${d('reannai',k.reannaiCount)}</td><td>${d('keiyaku',k.keiyakuCount)}</td><td>${pct(k.seizyakuRate)}</td>
+    </tr>`;
+}
+
 function renderSummaryPeriod(customers,cases,logs,staffList,months){
   const total=calcKPIPeriod(customers,cases,logs,null,months);
   // 目標は「一人当たり×人数×月数」。
-  const headcount=targetHeadcount(staffList);
-  const tA=kpiTargetFor('annai',months,headcount), tR=kpiTargetFor('raisha',months,headcount);
+  const tA=kpiTargetFor('annai',months,staffList), tR=kpiTargetFor('raisha',months,staffList);
   document.getElementById('summary-row').innerHTML=`
     <div class="summary-card">
       <div class="summary-label">反響数（仲介事業部）</div>
@@ -1246,6 +1283,7 @@ function renderSummaryPeriod(customers,cases,logs,staffList,months){
 function renderKPITablePeriod(customers,cases,logs,staffList,months){
   const rateClass=(r)=>r==null?'rate-cell':r>=50?'rate-cell good':r>=30?'rate-cell warn':'rate-cell bad';
   const rows=staffList.map((staff,si)=>{
+    if(isRetired(staff)) return '';
     const k=calcKPIPeriod(customers,cases,logs,staff,months);
     return `<tr>
       <td class="left">${staff}</td>
@@ -1260,6 +1298,7 @@ function renderKPITablePeriod(customers,cases,logs,staffList,months){
       <td class="${rateClass(k.seizyakuRate)}">${k.seizyakuRate!=null?k.seizyakuRate+'%':'—'}</td>
     </tr>`;
   });
+  rows.push(retiredKpiRow(customers,cases,logs,staffList,months));
   const total=calcKPIPeriod(customers,cases,logs,null,months);
   rows.push(`<tr class="total-row">
     <td class="left">合計</td>
@@ -1279,8 +1318,7 @@ function renderKPITablePeriod(customers,cases,logs,staffList,months){
 function renderSummary(customers,cases,logs,staffList,year,month){
   const total=calcKPI(customers,cases,logs,null,year,month);
   // 目標は「一人当たり×人数」（一人当たり月次の値は目標値リストの期ごとの「全員」行）。
-  const headcount=targetHeadcount(staffList);
-  const tA=kpiTargetFor('annai',[{year,month}],headcount), tR=kpiTargetFor('raisha',[{year,month}],headcount);
+  const tA=kpiTargetFor('annai',[{year,month}],staffList), tR=kpiTargetFor('raisha',[{year,month}],staffList);
 
   document.getElementById('summary-row').innerHTML=`
     <div class="summary-card">
@@ -1312,6 +1350,7 @@ function renderSummary(customers,cases,logs,staffList,year,month){
 
 function renderKPITable(customers,cases,logs,staffList,year,month){
   const rows=staffList.map((staff,si)=>{
+    if(isRetired(staff)) return '';
     const k=calcKPI(customers,cases,logs,staff,year,month);
     const rateClass=(r)=>r==null?'rate-cell':r>=50?'rate-cell good':r>=30?'rate-cell warn':'rate-cell bad';
     return `<tr>
@@ -1327,6 +1366,8 @@ function renderKPITable(customers,cases,logs,staffList,year,month){
       <td class="${rateClass(k.seizyakuRate)}">${k.seizyakuRate!=null?k.seizyakuRate+'%':'—'}</td>
     </tr>`;
   });
+
+  rows.push(retiredKpiRow(customers,cases,logs,staffList,[{year,month}]));
 
   // 合計行
   const total=calcKPI(customers,cases,logs,null,year,month);
@@ -2285,16 +2326,21 @@ async function loadTargets(){
 }
 // 案内・来社の目標：月ごとにその月の期の「全員」行を引き、一人当たり×人数を合計する。
 // 戻り値 {target(null=未設定), label, missing(未設定の月数)}
-function kpiTargetFor(kind,months,headcount){
+// 人数は月ごとに数える（途中で退職した人は、退職日の翌月から外れる）。
+function kpiTargetFor(kind,months,staffList){
   const per=(months||[]).map(m=>{const t=targetData&&targetData.kpiByKi[kiOfFy(fyYear(m.year,m.month))];return t&&t[kind]?t[kind]:0;});
   const setN=per.filter(x=>x>0).length;
   if(!setN) return {target:null,label:'目標未設定',missing:per.length};
-  const target=per.reduce((a,x)=>a+x,0)*headcount;
+  const hc=(months||[]).map(m=>targetHeadcount(staffList,m));
+  const target=per.reduce((a,x,i)=>a+x*hc[i],0);
+  const hs=hc.filter((_,i)=>per[i]>0), sameHc=hs.every(x=>x===hs[0]);
   const uniq=[...new Set(per.filter(x=>x>0))];
   const n=months.length;
-  let label=uniq.length===1
-    ? `目標 ${target}件（${uniq[0]}×${headcount}名${n>1?`×${setN}ヶ月`:''}）`
-    : `目標 ${target}件（期ごとの目標×${headcount}名）`;
+  let label=!sameHc
+    ? `目標 ${target}件（月ごとの人数 ${Math.min(...hs)}〜${Math.max(...hs)}名で計算）`
+    : uniq.length===1
+    ? `目標 ${target}件（${uniq[0]}×${hs[0]}名${n>1?`×${setN}ヶ月`:''}）`
+    : `目標 ${target}件（期ごとの目標×${hs[0]}名）`;
   if(setN<n) label+=`　※${n-setN}ヶ月は目標未設定`;
   return {target,label,missing:n-setN};
 }
@@ -2526,7 +2572,7 @@ function achievementDashboard(fy,months){
   const nameSrc=Object.keys(kiTargets).length?Object.keys(kiTargets):((targetData&&targetData.names)||[]);
   const hsum=n=>{const t=kiTargets[n];return t?((t.k.h1||0)+(t.k.h2||0)):0;};
   const individuals=nameSrc
-    .filter(n=>!TARGET_EXCLUDED_STAFF.has(n)&&n!=='部署'&&n!==`${teamName}チーム`&&n!=='Aチーム')
+    .filter(n=>!TARGET_EXCLUDED_STAFF.has(n)&&!isRetired(n)&&n!=='部署'&&n!==`${teamName}チーム`&&n!=='Aチーム')
     .sort((a,b)=>hsum(b)-hsum(a));
   const rowKeys=['部署','Aチーム',...individuals];
 
@@ -2827,7 +2873,7 @@ async function ensureStaffLoaded(){
 // --- 担当者セレクトを担当者マスターから生成（selected は姓だけでも前方一致で寄せる）---
 function fillShiireStaff(selected){
   const sel=document.getElementById('sh-staff'); if(!sel) return;
-  const list=(staffListCache&&staffListCache.length)?staffListCache:['金光 善慶','馬場 宏一','村上 光南','成木 健介'];
+  const list=(staffListCache&&staffListCache.length)?staffListCache:['金光 善慶','馬場 宏一','成木 健介'];
   let pick='';
   if(selected){
     const key=String(selected).replace(/[\s　]/g,'');
@@ -2835,7 +2881,7 @@ function fillShiireStaff(selected){
        || list.find(n=>String(n).replace(/[\s　]/g,'').startsWith(key))
        || '';
   }
-  sel.innerHTML='<option value="">（選択）</option>'+list.map(n=>`<option${n===pick?' selected':''}>${n}</option>`).join('');
+  sel.innerHTML='<option value="">（選択）</option>'+list.filter(n=>!isRetired(n)||n===pick).map(n=>`<option${n===pick?' selected':''}>${n}</option>`).join('');
 }
 
 // --- 見込み粗利のライブ計算 ---

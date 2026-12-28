@@ -531,15 +531,25 @@ const normName=s=>String(s==null?'':s).replace(/[\s\u3000]/g,'');
    member  … 自分の顧客のみ
    office  … 事務。全件閲覧・編集できるが、KPI/売上の集計には一切出さない
    viewer  … 閲覧のみ。全件見えるが編集不可。KPI/売上にも出さない
+   退職    … 顧客を表示しない。担当者としても割り当てないが、過去の件数はダッシュボードの合計に残る。
+             担当者マスターの行は消さず、権限レベルを「退職」にして退職日を入れること
    office / viewer はダッシュボードの担当者リストから自動的に外れるので、
    人が増えてもコードを触る必要はない（役職を設定するだけ）。 */
 const ROLE_VIEW_ALL=new Set(['admin','office','viewer']);   // 全件見える役職
-const ROLE_NON_SALES=new Set(['office','viewer']);          // 担当者として割り当てない＝KPI対象外
-const ROLE_READONLY=new Set(['viewer']);                    // 書き込み禁止
+const ROLE_RETIRED='退職';
+const ROLE_NON_SALES=new Set(['office','viewer',ROLE_RETIRED]);  // 担当者として割り当てない＝KPI対象外
+const ROLE_READONLY=new Set(['viewer',ROLE_RETIRED]);                    // 書き込み禁止
 function canEdit(){return !ROLE_READONLY.has(currentRole);}
+function isRetiredStaff(n){return !!n&&((window.STAFF_MAP||{})[normName(n)]||{}).role===ROLE_RETIRED;}
+// 担当者の選択肢。今の担当者が退職者のときだけ「（退職）」付きで出す（未設定に見えないように）。
+function staffOptions(cur){
+  return (isRetiredStaff(cur)?`<option value="${cur}" selected>${cur}（退職）</option>`:'')
+    +(window.SALES_LIST||[]).map(s=>`<option${normName(cur)===normName(s)?' selected':''}>${s}</option>`).join('');
+}
 
 // フェーズ複数選択フィルタ（初期は完了系4フェーズを外す）
 const COMPLETED_PHASES=['契約済','融資承認','決済済','終了'];
+const KEIYAKU_PHASES=['契約済','融資承認','決済済'];   // dashboard.htmlの契約数と同じ定義
 let selectedPhases=new Set(PHASES.filter(p=>!COMPLETED_PHASES.includes(p)));
 
 function renderPhaseFilterTags(){
@@ -719,8 +729,8 @@ async function loadStaff(){
     return items.map(i=>i.Title).filter(Boolean);
   }catch(e){
     window.STAFF_MAP={};
-    window.SALES_LIST=['金光善慶','馬場紘一','村上光南'];
-    return ['金光善慶','馬場紘一','村上光南'];
+    window.SALES_LIST=['金光善慶','馬場紘一'];
+    return ['金光善慶','馬場紘一'];
   }
 }
 
@@ -739,6 +749,12 @@ async function loadCustomers(){
     document.getElementById('import-btn').style.display=(currentRole==='admin')?'block':'none';
     document.getElementById('export-btn').style.display=(currentRole==='admin')?'block':'none';
     if(!canEdit()) document.body.classList.add('readonly');
+    // 退職者のログインでは顧客データを読み込まない
+    if(currentRole===ROLE_RETIRED){
+      customers=[];renderList();hideLoading();
+      showToast('このアカウントは利用を停止しています。',true);
+      return;
+    }
     renderStaffFilterOptions();
     const items=await spGetItems('顧客リスト');
     customers=items.map(i=>({
@@ -761,6 +777,7 @@ async function loadCustomers(){
       mediaDatetime:i['OData__x53cd__x97ff__x6642__x9593_']||'',
       mediaSource:i['OData__x53cd__x97ff__x5a92__x4f53_']||'',
       mediaPropName:i['OData__x53cd__x97ff__x7269__x4ef6_']||'',
+      hankyoStaff:i.HankyoStaff||'',
       dupFlag:!!i.DupFlag,
       dupCandidateIds:(i.DupCandidatesId&&i.DupCandidatesId.results)||[],
       cases:[],logs:[]
@@ -1220,7 +1237,7 @@ function renderDetail(){
         <span class="phase-label-sm">顧客担当者</span>
         <select id="cust-staff-select" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--surface);color:var(--text);">
           <option value="">未設定</option>
-          ${(window.SALES_LIST||[]).map(s=>`<option${normName(c.staff)===normName(s)?' selected':''}>${s}</option>`).join('')}
+          ${staffOptions(c.staff)}
         </select>
       </div>
     </div>
@@ -1238,7 +1255,7 @@ function renderDetail(){
         <span class="phase-label-sm">案件担当者</span>
         <select id="case-staff-select" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--surface);color:var(--text);">
           <option value="">未設定</option>
-          ${(window.SALES_LIST||[]).map(s=>`<option${normName(cs.staff)===normName(s)?' selected':''}>${s}</option>`).join('')}
+          ${staffOptions(cs.staff)}
         </select>
       </div>
       </div>
@@ -1405,10 +1422,21 @@ function renderDetail(){
 function cf(id,k,v){
   const c=customers.find(x=>x.id===id);
   if(!c) return;
+  const prevStaff=c.staff;
   c[k]=v;
   // 顧客担当者を変えたら、基本は全案件の案件担当者も同じ人に揃える運用にする
   // （手分けしたい案件だけ、この後で案件担当者を個別に手動変更する）。
-  if(k==='staff') (c.cases||[]).forEach(cs=>{cs.staff=v;});
+  if(k==='staff'){
+    // 退職者からの引き継ぎ：過去の件数が新しい担当者に移らないようにする。
+    //  ・反響は「反響時の担当者」(HankyoStaff)に退職者の名前を控える
+    //  ・契約済以降の案件は退職者のまま残す（担当者が空欄なら退職者の名前を入れる）
+    const handover=isRetiredStaff(prevStaff)&&v!==prevStaff;
+    if(handover&&!c.hankyoStaff){c.hankyoStaff=prevStaff;c.hankyoStaffDirty=true;}
+    (c.cases||[]).forEach(cs=>{
+      if(handover&&KEIYAKU_PHASES.includes(cs.phase)){cs.staff=cs.staff||prevStaff;return;}
+      cs.staff=v;
+    });
+  }
 }
 // 反響日時: 保存文字列 <-> datetime-local入力値 の相互変換（列はテキストなので保存は「YYYY/MM/DD HH:mm」で統一）
 function toDTLocal(s){if(!s)return '';const d=new Date(s);if(isNaN(d))return '';const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;}
@@ -1639,6 +1667,11 @@ async function saveCustomer(){
   if(!c) return;
   showLoading('保存中...');
   try{
+    // 反響時の担当者を先に控える。失敗したら担当者の変更ごと止める（控えの無いまま引き継がないため）。
+    if(c.hankyoStaffDirty){
+      await spUpdate('顧客リスト',c.id,{HankyoStaff:c.hankyoStaff});
+      c.hankyoStaffDirty=false;
+    }
     await spUpdate('顧客リスト',c.id,{
       Title:c.name,
       'OData__x62c5__x5f53__x8005_':c.staff,
@@ -2086,7 +2119,7 @@ function openImportModal(){
   document.getElementById('imp-progress').style.display='none';
   document.getElementById('imp-bar').style.width='0%';
   const sel=document.getElementById('imp-staff');
-  const names=(window.STAFF_LIST||[]);
+  const names=(window.STAFF_LIST||[]).filter(n=>!isRetiredStaff(n));
   sel.innerHTML='<option value="">選択してください</option>'+names.map(n=>`<option value="${impEsc(n)}">${impEsc(n)}</option>`).join('');
   const hit=names.find(n=>normName(n)===normName(currentStaffName));
   if(hit)sel.value=hit;
